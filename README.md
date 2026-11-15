@@ -24,10 +24,11 @@ l'API de la FCF, genera el site i el desplega.
   jugats i gols per partit.
 - **Configurable**: pots indicar quins grups vols que apareguin (els jugadors de la resta de
   grups queden fora del lloc).
-- **Robust**: si l'API de la FCF falla (l'origen retorna 403/502 de manera intermitent des
-  d'IPs de centres de dades), es mantenen les dades de l'últim snapshot i el build continua
-  sense aturar-se. Si la llista de grups no es pot obtenir, es reutilitza la del snapshot
-  anterior per intentar actualitzar igualment els golejadors.
+- **Robust**: el fetcher espai les peticions (el WAF de la FCF bloqueja temporalment qui en
+  fa moltes de cop), aplica un circuit breaker i reintenta amb backoff. Si una crida acaba
+  fallant, es mantenen les dades de l'últim snapshot i el build continua sense aturar-se. Si
+  la llista de grups no es pot obtenir, es reutilitza la del snapshot anterior per intentar
+  actualitzar igualment els golejadors.
 - **Snapshot actualitzat**: el workflow commiteja `src/data/scorers.json` al repositori
   quan les dades canvien, de manera que el snapshot (la xarxa de seguretat) sempre està tan
   fresc com l'última generació correcta.
@@ -110,16 +111,17 @@ La web es publica a `https://<usuari>.github.io/maxim-golejador-2627/`.
 - **Font**: API interna de `https://www.fcf.cat` (`/api/competition/goleadores?grupId=…&temporada=22`,
   `/api/competition/equipos?grupId=…`, `/api/competition/grupos?competicioId=…`). No és una API
   documentada, pot canviar.
-- **403 d'CloudFront («Request blocked»)**: l'origen de la FCF denega amb un 403 sec les
-  peticions que no semblen una crida de navegador. Cal enviar els encapçalaments
-  `Sec-Fetch-*` i `Origin` **en conjunt**; si en falta algun, la resposta és 403 fins i
-  tot quan l'API és accessible. El fetcher ja envia exactament aquests encapçalaments (els
-  mateixos que el client web), de manera que funciona des de qualsevol IP, incloses les de
-  centres de dades de GitHub Actions. Com a xarxa de seguretat, si una crida falla es prova
-  un proxy públic (r.jina.ai) i, si tot falla, es conserven les dades de l'últim snapshot i
-  l'acció **mai no falla**. Per forçar l'actualització manual: executa `npm run fetch` al
-  teu ordinador i fes `git push` (el push publica automàticament el build amb les dades
-  noves).
+- **403 d'CloudFront («Request blocked»)**: l'origen de la FCF està darrere de CloudFront/WAF
+  i, quan es reben moltes peticions de cop (per exemple, descarregar 47 grups a màxima
+  velocitat), comença a respondre 403 de manera temporal: un **bloqueig per ritme (rate-based)**.
+  El fetcher ho evita espaiant les peticions (com a molt ~1,7 per segon), que és el que de
+  debò esquiva el 403, i a més envia els encapçalaments `Sec-Fetch-*` i `Origin` (els mateixos
+  que el client web) per si el WAF també mira les capçaleres. Si malgrat això una petició rep
+  un 403, un circuit breaker fa esperar la resta i es reintenta amb backoff. Com a xarxa de
+  seguretat, si una crida falla es prova un proxy públic (r.jina.ai) i, si tot falla, es
+  conserven les dades de l'últim snapshot i l'acció **mai no falla**. Per forçar l'actualització
+  manual: executa `npm run fetch` al teu ordinador i fes `git push` (el push publica
+  automàticament el build amb les dades noves).
 - L'API retorna com a molt **50 golejadors per grup** (és el que mostra la web oficial).
 - Els noms dels equips es resolen amb l'endpoint `equipos`; si no es troba un equip, es mostra
   «Equip desconegut».
@@ -129,7 +131,7 @@ La web es publica a `https://<usuari>.github.io/maxim-golejador-2627/`.
 ## Estructura
 
 ```
-scripts/            # fetcher de la FCF (capçaleres de navegador, reintents ràpids, filtre de grups)
+scripts/            # fetcher de la FCF (capçaleres de navegador, ritme + backoff, filtre de grups)
 src/config.ts       # configuració de temporada, competició i grups
 src/data/scorers.json  # snapshot generat per npm run fetch
 src/lib/            # lògica pura (rànquings, mapeig, filtres) + tests

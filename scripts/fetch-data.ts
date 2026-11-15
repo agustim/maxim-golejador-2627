@@ -39,8 +39,12 @@ import { fcfApi } from './fcf-client';
 const arrel = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_PATH = path.join(arrel, 'src', 'data', 'scorers.json');
 
-/** Grups processats en paral·lel (CloudFront no es queixa de poques connexions). */
-const CONCURRENCIA = 6;
+/**
+ * Grups processats en paral·lel. El ritme global de `fcf-client` ja espai els
+ * inicis de les peticions, però mantenim la concurrència baixa perquè el WAF de
+ * la FCF no es queixi ni tan sols de connexions en vol simultànies.
+ */
+const CONCURRENCIA = 3;
 
 interface GrupNode {
   grupId: string;
