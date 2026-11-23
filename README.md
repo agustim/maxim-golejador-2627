@@ -29,16 +29,16 @@ l'API de la FCF, genera el site i el desplega.
   fallant, es mantenen les dades de l'últim snapshot i el build continua sense aturar-se. Si
   la llista de grups no es pot obtenir, es reutilitza la del snapshot anterior per intentar
   actualitzar igualment els golejadors.
-- **Snapshot actualitzat**: el workflow commiteja `src/data/scorers.json` al repositori
-  quan les dades canvien, de manera que el snapshot (la xarxa de seguretat) sempre està tan
-  fresc com l'última generació correcta.
+- **Snapshot commitejat**: `src/data/scorers.json` es genera a mà (`npm run fetch`) i es
+  commiteja; el workflow **no** el regenera. La xarxa de seguretat del punt anterior (mantenir
+  les dades de l'últim snapshot si una execució falla) continua vigent.
 
 ## Com funciona
 
 ```
-GitHub Action (cada dia 05:00 UTC)
-   └─► npm run fetch   → descarrega tots els grups de l'API de FCF i genera src/data/scorers.json
-        └─► npm run build → Vite construïx el site estàtic amb les dades incrustades
+Actualització de dades (manual):  npm run fetch  →  src/data/scorers.json  →  commit + push
+   └─► GitHub Action (push a main / Run workflow) → npm run build
+        └─► Vite construïx el site estàtic amb les dades incrustades
              └─► actions/deploy-pages → publica a GitHub Pages
 ```
 
@@ -78,23 +78,21 @@ npm run build     # build de producció (inclou tsc --noEmit)
 npm run preview   # serveix dist/
 ```
 
-`src/data/scorers.json` es commita com a snapshot inicial perquè el projecte funcioni sense
-xarxa; el workflow el regenera a cada build sense cometre'l.
+`src/data/scorers.json` es commita com a snapshot perquè el projecte funcioni sense xarxa.
+El workflow ja **no** el regenera (el pas `npm run fetch` està comentat); les dades
+s'actualitzen a mà amb `npm run fetch` i un `git push`.
 
 ## Desplegament (GitHub Pages)
 
 El workflow [`.github/workflows/publish.yml`](.github/workflows/publish.yml):
 
-- s'executa **dues vegades al dia (05:00 i 17:00 UTC)** per donar marge a
-  l'agendador de GitHub, que de tant en tant endarrereix o salta alguna
-  execució programada (és un comportament conegut de GitHub, no del workflow).
-- també es pot llançar manualment (Run workflow) i s'executa en cada `push` a `main`.
-- per comprovar si hi ha hagut execucions programades:
-  `gh run list --workflow "Generar i publicar llistats"` (les d'esdeveniment `schedule`
-  només apareixen si l'agendador les ha generat).
-- **Si l'agendador no dispara cap cron** (passa de tant en tant en repos nous): pots
-  llançar el workflow manualment des de la pestanya Actions ("Run workflow") o bé
-  actualitzar les dades des del teu ordinador amb `npm run fetch && git push`.
+- **el cron i el pas `npm run fetch` estan comentats** (desactivats): ara el workflow només
+  s'executa en `push` a `main` i manualment (Run workflow), i fa el build amb el `scorers.json`
+  commitejat, sense descarregar dades de la FCF.
+- per actualitzar les dades: executa `npm run fetch` al teu ordinador, commiteja
+  `src/data/scorers.json` i fes `git push` (el push publica el build amb les dades noves).
+- si més endavant es volen tornar a programar les dues execucions diàries (05:00 i 17:00 UTC),
+  descomenta les línies `cron` i el pas `npm run fetch`.
 
 Perquè funcioni cal:
 
