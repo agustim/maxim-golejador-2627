@@ -5,8 +5,8 @@ Pàgina web estàtica que mostra el llistat de **màxims golejadors** de la comp
 [Federació Catalana de Futbol (FCF)](https://www.fcf.cat).
 
 El projecte es construeix amb **React + Vite + TypeScript** i es publica automàticament a
-**GitHub Pages** mitjançant un **GitHub Action diari** que descarrega les dades fresques de
-l'API de la FCF, genera el site i el desplega.
+**GitHub Pages**. Les dades oficials de la FCF es descarreguen amb `npm run fetch` i es
+commitejen com a snapshot; el workflow de GitHub Actions fa el build i el desplegament.
 
 ## Funcionalitats
 
@@ -24,11 +24,12 @@ l'API de la FCF, genera el site i el desplega.
   jugats i gols per partit.
 - **Configurable**: pots indicar quins grups vols que apareguin (els jugadors de la resta de
   grups queden fora del lloc).
-- **Robust**: el fetcher espai les peticions (el WAF de la FCF bloqueja temporalment qui en
-  fa moltes de cop), aplica un circuit breaker i reintenta amb backoff. Si una crida acaba
-  fallant, es mantenen les dades de l'últim snapshot i el build continua sense aturar-se. Si
-  la llista de grups no es pot obtenir, es reutilitza la del snapshot anterior per intentar
-  actualitzar igualment els golejadors.
+- **Robust**: el fetcher fa les crides des d'un Chrome real, perquè l'AWS WAF de la FCF
+  bloqueja qualsevol client que no sigui un navegador. Espai les peticions (el WAF també té
+  regles de ritme), aplica un circuit breaker, reintenta amb backoff i refresca la sessió si
+  cal. Si una crida acaba fallant, es mantenen les dades de l'últim snapshot i el build
+  continua sense aturar-se. Si la llista de grups no es pot obtenir, es reutilitza la del
+  snapshot anterior per intentar actualitzar igualment els golejadors.
 - **Snapshot commitejat**: `src/data/scorers.json` es genera a mà (`npm run fetch`) i es
   commiteja; el workflow **no** el regenera. La xarxa de seguretat del punt anterior (mantenir
   les dades de l'últim snapshot si una execució falla) continua vigent.
@@ -69,6 +70,9 @@ de l'API (no hi ha cap identificador de grup codificat al codi).
 
 ## Ús local
 
+Requisits: Node.js 22+ i **Google Chrome o Chromium** instal·lat (el fetcher el necessita;
+si no és en un camí habitual, indica'l amb `CHROME_PATH=/ruta/al/chrome`).
+
 ```bash
 npm install
 npm run fetch     # descarrega les dades de la FCF → src/data/scorers.json
@@ -77,6 +81,10 @@ npm run test      # tests (Vitest)
 npm run build     # build de producció (inclou tsc --noEmit)
 npm run preview   # serveix dist/
 ```
+
+`npm run fetch` obre un Chrome headless (perfil a `.cache/chrome-fcf/`, ignorat per git),
+resol el repte d'AWS WAF i fa les crides a l'API des del mateix navegador. El primer cop pot
+trigar uns segons més; després el testimoni `aws-waf-token` es reutilitza entre execucions.
 
 `src/data/scorers.json` es commita com a snapshot perquè el projecte funcioni sense xarxa.
 El workflow ja **no** el regenera (el pas `npm run fetch` està comentat); les dades
@@ -92,7 +100,8 @@ El workflow [`.github/workflows/publish.yml`](.github/workflows/publish.yml):
 - per actualitzar les dades: executa `npm run fetch` al teu ordinador, commiteja
   `src/data/scorers.json` i fes `git push` (el push publica el build amb les dades noves).
 - si més endavant es volen tornar a programar les dues execucions diàries (05:00 i 17:00 UTC),
-  descomenta les línies `cron` i el pas `npm run fetch`.
+  descomenta les línies `cron` i el pas `npm run fetch`. Al runner `ubuntu-latest` hi ha
+  Google Chrome preinstal·lat, així que el fetcher hi funciona sense instal·lar cap navegador.
 
 Perquè funcioni cal:
 
@@ -106,30 +115,31 @@ La web es publica a `https://<usuari>.github.io/maxim-golejador-2627/`.
 
 ## Font de dades i limitacions
 
-- **Font**: API interna de `https://www.fcf.cat` (`/api/competition/goleadores?grupId=…&temporada=22`,
-  `/api/competition/equipos?grupId=…`, `/api/competition/grupos?competicioId=…`). No és una API
-  documentada, pot canviar.
-- **403 d'CloudFront («Request blocked»)**: l'origen de la FCF està darrere de CloudFront/WAF
-  i, quan es reben moltes peticions de cop (per exemple, descarregar 47 grups a màxima
-  velocitat), comença a respondre 403 de manera temporal: un **bloqueig per ritme (rate-based)**.
-  El fetcher ho evita espaiant les peticions (com a molt ~1,7 per segon), que és el que de
-  debò esquiva el 403, i a més envia els encapçalaments `Sec-Fetch-*` i `Origin` (els mateixos
-  que el client web) per si el WAF també mira les capçaleres. Si malgrat això una petició rep
-  un 403, un circuit breaker fa esperar la resta i es reintenta amb backoff. Com a xarxa de
-  seguretat, si una crida falla es prova un proxy públic (r.jina.ai) i, si tot falla, es
-  conserven les dades de l'últim snapshot i l'acció **mai no falla**. Per forçar l'actualització
-  manual: executa `npm run fetch` al teu ordinador i fes `git push` (el push publica
-  automàticament el build amb les dades noves).
-- L'API retorna com a molt **50 golejadors per grup** (és el que mostra la web oficial).
-- Els noms dels equips es resolen amb l'endpoint `equipos`; si no es troba un equip, es mostra
-  «Equip desconegut».
+- **Font**: API interna de `https://www.fcf.cat` (`/api/competition/goleadores?grupId=…&temporada=22`
+  i `/api/competition/grupos?competicioId=…&temporada=22`). No és una API documentada, pot canviar.
+- **AWS WAF + CloudFront (el motiu pel qual `curl`/`fetch` ja no funciona)**: la FCF està
+  darrere d'AWS WAF. Un client que no sembla un navegador rep un `202` amb el repte
+  `challenge.js` d'AWS WAF o un `403` de CloudFront («Request blocked»); el User-Agent hi pesa
+  molt (`curl/*` i `HeadlessChrome/*` es bloquegen) i, sense el testimoni `aws-waf-token`, el
+  repte apareix igualment. Per això el fetcher **no** fa peticions amb `fetch` de Node: obre un
+  Chrome de debò amb `puppeteer-core`, deixa que resolgui el repte i fa les crides a l'API des
+  del context de la pàgina (mateixa IP, cookies, capçaleres i empremta TLS que el navegador).
+  A més, espia les peticions (~1,2 per segon), aplica un circuit breaker i, si rep un
+  `202`/`403`/`429`, espera un cooldown i refresca la sessió tornant a carregar la pàgina. Si
+  tot i així una crida falla, es conserven les dades de l'últim snapshot i l'execució **no**
+  trenca el build. Per forçar l'actualització manual: executa `npm run fetch` al teu ordinador
+  i fes `git push`.
+- L'API retorna més de 50 golejadors per grup; el projecte en guarda els **50 primers** de
+  cada grup (`MAX_GOLEJADORS_PER_GRUP` a `src/config.ts`).
+- El nom de l'equip ve al mateix payload de golejadors (`nombre_equipo`); ja no cal cridar
+  l'endpoint `equipos`. Si un registre no porta nom d'equip, es mostra «Equip desconegut».
 - Els escuts s'enllacen directament des de `files.fcf.cat`; si un escut falla, es mostra una
   insígnia amb les inicials de l'equip.
 
 ## Estructura
 
 ```
-scripts/            # fetcher de la FCF (capçaleres de navegador, ritme + backoff, filtre de grups)
+scripts/            # fetcher de la FCF (Chrome headless via puppeteer-core, ritme + backoff, filtre de grups)
 src/config.ts       # configuració de temporada, competició i grups
 src/data/scorers.json  # snapshot generat per npm run fetch
 src/lib/            # lògica pura (rànquings, mapeig, filtres) + tests

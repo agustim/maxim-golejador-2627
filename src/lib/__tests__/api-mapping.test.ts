@@ -65,4 +65,17 @@ describe('mapGolejadors', () => {
     expect(resultat).toHaveLength(5);
     expect(resultat[0].equip).toBe('Equip desconegut');
   });
+
+  it('usa el nombre_equipo del mateix registre si no hi ha mapa d’equips', () => {
+    const registre: ApiGolejador = { ...golejadorsApi[0], nombre_equipo: 'CLUB DEL PAYLOAD' };
+    const resultat = mapGolejadors([registre], 16, 'GRUP 16', new Map(), 10);
+    expect(resultat[0].equip).toBe('CLUB DEL PAYLOAD');
+  });
+
+  it('prioritza el mapa d’equips sobre el nombre_equipo del registre', () => {
+    const registre: ApiGolejador = { ...golejadorsApi[0], nombre_equipo: 'CLUB DEL PAYLOAD' };
+    const equipNoms = new Map([['43974937', 'VALDOREX FC']]);
+    const resultat = mapGolejadors([registre], 16, 'GRUP 16', equipNoms, 10);
+    expect(resultat[0].equip).toBe('VALDOREX FC');
+  });
 });

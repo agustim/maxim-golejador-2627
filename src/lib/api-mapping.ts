@@ -4,6 +4,8 @@ import { golsPerPartit } from './ranking';
 /** Format de la resposta de l'endpoint /api/competition/goleadores de la FCF. */
 export interface ApiGolejador {
   nombre_jugador: string;
+  /** Nom de l'equip inclòs a la mateixa resposta (estalvia la crida a `equipos`). */
+  nombre_equipo?: string;
   codtemporada: string;
   codequipo: string;
   licencia: string;
@@ -86,10 +88,12 @@ export function mapGolejadors(
     // jugador amb gols però sense nom a la base de dades). Per no mostrar una
     // cel·la en blanc, es cau a la llicència i, en últim cas, a un marcador.
     const nom = (registre.nombre_jugador ?? '').trim();
+    // El nom de l'equip pot venir al mateix registre; si no, es resol amb el mapa.
+    const nomEquipApi = (registre.nombre_equipo ?? '').trim();
     return {
       posicio: index + 1,
       jugador: nom || (registre.licencia ?? '').trim() || '(sense nom)',
-      equip: nomEquip(registre.codequipo, equipNoms, 'Equip desconegut'),
+      equip: nomEquip(registre.codequipo, equipNoms, nomEquipApi || 'Equip desconegut'),
       codequipo: registre.codequipo,
       gols,
       penals,

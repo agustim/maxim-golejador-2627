@@ -4,10 +4,12 @@
  *
  * - Resol els grupId dinàmicament des de l'API (cap ID no està hardcoded).
  * - Si GRUPS_INCLOSOS és una llista, només es descarreguen aquests grups.
- * - Cada grup es processa amb concurrència limitada (els 403 de CloudFront
- *   arriben de pressa; la pèrdua de temps és esperar reintents llargs).
+ * - Les crides es fan des d'un Chrome real (vegeu `fcf-client.ts`) perquè
+ *   l'AWS WAF de la FCF bloqueja qualsevol client que no sigui un navegador.
+ * - Els noms d'equip surten del mateix payload de golejadors (`nombre_equipo`),
+ *   així que només cal una petició per grup.
  * - Si un grup falla, es conserven les dades de l'últim snapshot; el build
- *   no s'atura mai per un 403 de la FCF.
+ *   no s'atura mai per un bloqueig de la FCF.
  *
  * Ús: npm run fetch
  */
@@ -29,22 +31,14 @@ import {
   extreureNumeroGrup,
   mapEquips,
   mapGolejadors,
-  type ApiEquip,
   type ApiGolejador,
   type ApiGrup,
 } from '../src/lib/api-mapping';
 import type { FitxerDades, GrupData } from '../src/types';
-import { fcfApi } from './fcf-client';
+import { fcfApi, tancarClient } from './fcf-client';
 
 const arrel = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DATA_PATH = path.join(arrel, 'src', 'data', 'scorers.json');
-
-/**
- * Grups processats en paral·lel. El ritme global de `fcf-client` ja espai els
- * inicis de les peticions, però mantenim la concurrència baixa perquè el WAF de
- * la FCF no es queixi ni tan sols de connexions en vol simultànies.
- */
-const CONCURRENCIA = 3;
 
 interface GrupNode {
   grupId: string;
@@ -67,20 +61,28 @@ async function carregarSnapshotAnterior(): Promise<Map<string, GrupData>> {
   }
 }
 
-/** Processa un grup: descarrega golejadors + equips i construeix les dades. */
+/** Processa un grup: descarrega els golejadors i construeix les dades. */
 async function processarGrup(
   grup: GrupNode,
   snapshot: Map<string, GrupData>,
 ): Promise<ResultatGrup> {
   try {
-    const [golejadores, equips] = await Promise.all([
-      fcfApi<ApiGolejador[]>(`goleadores?grupId=${grup.grupId}&temporada=${TEMPORADA}`),
-      fcfApi<ApiEquip[]>(`equipos?grupId=${grup.grupId}`),
-    ]);
+    const golejadores = await fcfApi<ApiGolejador[]>(
+      `goleadores?grupId=${grup.grupId}&temporada=${TEMPORADA}`,
+    );
+    const registres = Array.isArray(golejadores) ? golejadores : [];
 
-    const equipNoms = mapEquips(Array.isArray(equips) ? equips : []);
+    // El payload de golejadors ja porta el nom de l'equip de cada jugador;
+    // no cal cridar l'endpoint `equipos` (una petició menys per grup).
+    const equipNoms = mapEquips(
+      registres.map((registre) => ({
+        value: registre.codequipo,
+        label: registre.nombre_equipo ?? '',
+      })),
+    );
+
     const golejadors = mapGolejadors(
-      Array.isArray(golejadores) ? golejadores : [],
+      registres,
       grup.numero,
       grup.label,
       equipNoms,
@@ -100,29 +102,6 @@ async function processarGrup(
   }
 }
 
-/** Executa `fn` sobre `items` amb un màxim de `limit` tasques en paral·lel. */
-async function mapAmbConcurrencia<T, R>(
-  items: T[],
-  limit: number,
-  fn: (item: T, index: number) => Promise<R>,
-): Promise<R[]> {
-  const resultats = new Array<R>(items.length);
-  let seguent = 0;
-
-  async function treballador(): Promise<void> {
-    while (seguent < items.length) {
-      const index = seguent;
-      seguent += 1;
-      resultats[index] = await fn(items[index], index);
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, () => treballador()),
-  );
-  return resultats;
-}
-
 async function main(): Promise<void> {
   console.log(`Descarregant competició ${COMPETICIO_NOM} (${COMPETICIO_ID}) · temporada ${TEMPORADA_NOM} (${TEMPORADA})`);
 
@@ -134,7 +113,9 @@ async function main(): Promise<void> {
   let grups: GrupNode[];
   let grupsDesDeSnapshot = false;
   try {
-    const grupsApi = await fcfApi<ApiGrup[]>(`grupos?competicioId=${COMPETICIO_ID}`);
+    const grupsApi = await fcfApi<ApiGrup[]>(
+      `grupos?competicioId=${COMPETICIO_ID}&temporada=${TEMPORADA}`,
+    );
     if (!Array.isArray(grupsApi) || grupsApi.length === 0) {
       throw new Error('L’API no ha retornat cap grup.');
     }
@@ -160,8 +141,7 @@ async function main(): Promise<void> {
   }
 
   if (grups.length === 0) {
-    console.error(`[fetch] Sense llista de grups (API i snapshot buit) per a competicioId=${COMPETICIO_ID}.`);
-    process.exit(1);
+    throw new Error(`Sense llista de grups (API i snapshot buit) per a competicioId=${COMPETICIO_ID}.`);
   }
 
   let seleccionats: GrupNode[];
@@ -178,7 +158,10 @@ async function main(): Promise<void> {
   );
   console.log('Grups: ' + (seleccionats.map((g) => g.numero).join(', ') || '(cap)'));
 
-  const resultats = await mapAmbConcurrencia(seleccionats, CONCURRENCIA, async (grup) => {
+  // Les peticions es fan en sèrie: el client ja espai els inicis i així no es
+  // disparen les regles de ritme del WAF.
+  const resultats: ResultatGrup[] = [];
+  for (const grup of seleccionats) {
     const resultat = await processarGrup(grup, snapshot);
     const detall =
       resultat.estat === 'ok'
@@ -187,8 +170,8 @@ async function main(): Promise<void> {
           ? "dades de l'últim snapshot (FCF inaccessible)"
           : 'sense dades prèvies (s’omet)';
     console.log(`[${grup.numero}] ${grup.label} (${grup.grupId}): ${detall}`);
-    return resultat;
-  });
+    resultats.push(resultat);
+  }
 
   const grupsOk = resultats
     .filter((r): r is Extract<ResultatGrup, { estat: 'ok' }> => r.estat === 'ok')
@@ -201,8 +184,7 @@ async function main(): Promise<void> {
   const totsGrups = [...grupsOk, ...grupsSnapshot].sort((a, b) => a.numero - b.numero);
 
   if (totsGrups.length === 0) {
-    console.error('[fetch] Cap grup descarregat i sense dades prèvies.');
-    process.exit(1);
+    throw new Error('Cap grup descarregat i sense dades prèvies.');
   }
 
   const dades: FitxerDades = {
@@ -231,7 +213,9 @@ async function main(): Promise<void> {
   console.log('Per canviar els grups mostrats, edita GRUPS_INCLOSOS a src/config.ts.');
 }
 
-main().catch((error) => {
-  console.error('[fetch] Error inesperat:', error);
-  process.exit(1);
-});
+main()
+  .catch((error) => {
+    console.error('[fetch] Error inesperat:', error);
+    process.exitCode = 1;
+  })
+  .finally(() => tancarClient());
