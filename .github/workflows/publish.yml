@@ -1,11 +1,6 @@
 name: Generar i publicar llistats
 
 on:
-  schedule:
-    # Dues execucions diàries (05:00 i 17:00 UTC) perquè l'agendador de GitHub
-    # de vegades endarrereix o salta fires en repos nous; així hi ha més marge.
-    # - cron: '0 5 * * *'
-    # - cron: '0 17 * * *'
   workflow_dispatch:
   push:
     branches: [main]
